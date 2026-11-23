@@ -2,6 +2,10 @@
 
 A command-line interface for [Passbolt](https://www.passbolt.com/) password manager, designed to work similarly to [password-store](https://www.passwordstore.org/) (`pass`).
 
+![Passbolt TUI with search, resource list, details, and a live TOTP code](docs/tui.png)
+
+*The interactive TUI — shown with fictional demo data.*
+
 ## Features
 
 - **Copy passwords to clipboard** - Quickly copy passwords without leaving the terminal
@@ -485,11 +489,25 @@ passbolt-cli/
 │   └── tui.py            # Terminal user interface
 ├── completions/
 │   └── passbolt.bash     # Bash shell completion
+├── docs/
+│   └── tui.png           # README screenshot (fictional demo data)
+├── scripts/
+│   └── screenshot.py     # Regenerate the TUI screenshot headlessly
 ├── tests/                # Unit tests
 ├── pyproject.toml        # Project configuration and dependencies
 ├── config.ini.example    # Example configuration
 └── README.md             # This file
 ```
+
+### Regenerating the screenshot
+
+`docs/tui.png` is rendered from the real TUI, driven with fictional demo data (no server or account needed):
+
+```bash
+python scripts/screenshot.py
+```
+
+It uses [rsvg-convert](https://wiki.gnome.org/Apps/Librsvg), Inkscape, or ImageMagick to turn Textual's SVG export into a PNG.
 
 ### Running Tests
 
