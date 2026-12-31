@@ -166,7 +166,7 @@ def copy_password(
             sys.exit(1)
 
         if not quiet:
-            print(f"Password for '{resource.get("name") or "Unknown"}' copied to clipboard")
+            print(f"Password for '{resource.get('name') or 'Unknown'}' copied to clipboard")
 
     except Exception as e:
         print(f"Error retrieving password: {e}", file=sys.stderr)
@@ -408,7 +408,7 @@ def copy_totp(
                 totp_code,
                 clipboard_cmd,
                 config,
-                f"TOTP for '{resource.get("name") or "Unknown"}'",
+                f"TOTP for '{resource.get('name') or 'Unknown'}'",
                 quiet=quiet,
             )
         except Exception as e:
@@ -417,7 +417,7 @@ def copy_totp(
             return
 
         if not quiet:
-            print(f"TOTP code for '{resource.get("name") or "Unknown"}' copied to clipboard")
+            print(f"TOTP code for '{resource.get('name') or 'Unknown'}' copied to clipboard")
 
     except Exception as e:
         print(f"Error generating TOTP: {e}", file=sys.stderr)
