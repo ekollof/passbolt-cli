@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 import unittest
 
@@ -59,6 +60,37 @@ class TotpTests(unittest.TestCase):
         code_a = generate_totp("JBSWY3DPEHPK3PXP", timestamp=now)
         code_b = generate_totp("JBSWY3DPEHPK3PXP", timestamp=now + 30)
         self.assertNotEqual(code_a, code_b)
+
+    def test_generate_totp_accepts_grouped_and_unpadded_secrets(self) -> None:
+        canonical = generate_totp("JBSWY3DPEHPK3PXP", timestamp=0)
+        self.assertEqual(generate_totp("JBSW Y3DP EHPK 3PXP", timestamp=0), canonical)
+        self.assertEqual(generate_totp("JBSW-Y3DP-EHPK-3PXP", timestamp=0), canonical)
+        self.assertEqual(generate_totp("jbswy3dpehpk3pxp", timestamp=0), canonical)
+
+    def test_generate_totp_rejects_invalid_parameters(self) -> None:
+        with self.assertRaises(ValueError):
+            generate_totp("JBSWY3DPEHPK3PXP", period=0, timestamp=0)
+        with self.assertRaises(ValueError):
+            generate_totp("JBSWY3DPEHPK3PXP", digits=0, timestamp=0)
+        with self.assertRaises(ValueError):
+            generate_totp("JBSWY3DPEHPK3PXP", algorithm="SHA999", timestamp=0)
+        with self.assertRaises(ValueError):
+            generate_totp("not!base32!", timestamp=0)
+
+    def test_extract_totp_rejects_malformed_params(self) -> None:
+        for totp in (
+            {"secret_key": "JBSWY3DPEHPK3PXP", "period": 0},
+            {"secret_key": "JBSWY3DPEHPK3PXP", "digits": "six"},
+            {"secret_key": "JBSWY3DPEHPK3PXP", "algorithm": "SHA999"},
+            {"secret_key": 42},
+            {"algorithm": "SHA1"},
+        ):
+            secret = '{"password": "x", "totp": ' + json.dumps(totp) + "}"
+            self.assertIsNone(extract_totp(secret))
+
+    def test_get_password_field_coerces_non_string(self) -> None:
+        self.assertEqual(get_password_field('{"password": 1234}'), "1234")
+        self.assertEqual(get_password_field('{"password": null}'), "")
 
 
 if __name__ == "__main__":

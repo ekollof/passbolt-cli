@@ -9,6 +9,7 @@ import argparse
 import sys
 from pathlib import Path
 
+from passbolt import __version__
 from passbolt.argv import apply_default_copy_command
 from passbolt.client import PassboltClient
 from passbolt.commands import (
@@ -32,18 +33,29 @@ def _add_pick_argument(parser: argparse.ArgumentParser) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     """Build the CLI argument parser."""
+    # SUPPRESS defaults: with the same option on the main parser and every
+    # subparser, argparse would let the subparser default overwrite a value
+    # given before the subcommand (e.g. `passbolt -c x.ini copy y`).
     global_parser = argparse.ArgumentParser(add_help=False)
     global_parser.add_argument(
         "-c",
         "--config",
-        default=str(default_config_path()),
+        default=argparse.SUPPRESS,
         help="Path to configuration file",
     )
     global_parser.add_argument(
         "-q",
         "--quiet",
         action="store_true",
+        default=argparse.SUPPRESS,
         help="Reduce output (show: password only; copy: no status messages)",
+    )
+    global_parser.add_argument(
+        "-v",
+        "--version",
+        action="version",
+        version=f"passbolt-cli {__version__}",
+        help="Show version and exit",
     )
 
     parser = argparse.ArgumentParser(
@@ -130,7 +142,11 @@ def main() -> None:
         parser.print_help()
         sys.exit(1)
 
-    config_path = Path(args.config).expanduser()
+    configured_path = getattr(args, "config", None)
+    config_path = (
+        Path(configured_path).expanduser() if configured_path else default_config_path()
+    )
+    quiet = getattr(args, "quiet", False)
 
     try:
         config = load_config(config_path)
@@ -162,27 +178,27 @@ def main() -> None:
                     args.password_name,
                     config,
                     pick=args.pick,
-                    quiet=args.quiet,
+                    quiet=quiet,
                 )
             case "list":
                 list_passwords(
                     client,
                     json_output=args.json,
-                    quiet=args.quiet,
+                    quiet=quiet,
                 )
             case "search":
                 search_passwords(
                     client,
                     args.query,
                     json_output=args.json,
-                    quiet=args.quiet,
+                    quiet=quiet,
                 )
             case "show":
                 show_password(
                     client,
                     args.password_name,
                     pick=args.pick,
-                    quiet=args.quiet,
+                    quiet=quiet,
                 )
             case "export":
                 export_password(
@@ -197,7 +213,7 @@ def main() -> None:
                     args.password_name,
                     config,
                     pick=args.pick,
-                    quiet=args.quiet,
+                    quiet=quiet,
                 )
             case "tui":
                 run_tui(client, config)

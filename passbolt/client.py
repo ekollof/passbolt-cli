@@ -6,6 +6,7 @@ from typing import Any
 
 import requests
 
+from passbolt.api_response import APIError
 from passbolt.auth import PassboltAuth
 from passbolt.config import PassboltConfig
 from passbolt.http import AuthState, PassboltHTTPClient
@@ -40,6 +41,11 @@ class PassboltClient:
             if self._metadata.v5_enabled:
                 self._metadata.prefetch_session_keys()
         except Exception as e:
+            # Reset partial state so a later call retries authentication
+            # instead of reusing a half-initialized client.
+            self._auth_state = None
+            self._http = None
+            self._metadata = None
             raise Exception(f"Authentication failed: {e}") from e
 
     def _ensure_authenticated(self) -> PassboltHTTPClient:
@@ -111,10 +117,10 @@ class PassboltClient:
         query_lower = query.lower()
         filtered = []
         for resource in resources:
-            name = (resource.get("name") or "").lower()
-            username = (resource.get("username") or "").lower()
-            uri = (resource.get("uri") or "").lower()
-            description = (resource.get("description") or "").lower()
+            name = str(resource.get("name") or "").lower()
+            username = str(resource.get("username") or "").lower()
+            uri = str(resource.get("uri") or "").lower()
+            description = str(resource.get("description") or "").lower()
 
             if (
                 query_lower in name
@@ -140,7 +146,7 @@ class PassboltClient:
             case 1:
                 return matches[0]
             case _:
-                names = [resource["name"] for resource in matches[:5]]
+                names = [str(resource.get("name") or "Unknown") for resource in matches[:5]]
                 raise ValueError(
                     f"Multiple resources match '{name}': {', '.join(names)}"
                 )
@@ -150,7 +156,7 @@ class PassboltClient:
         if len(identifier) == 36 and identifier.count("-") == 4:
             try:
                 return self.get_resource_by_id(identifier)
-            except (requests.exceptions.HTTPError, ValueError):
+            except (APIError, requests.exceptions.HTTPError, ValueError):
                 pass
 
         return self.find_resource_by_name(identifier)
@@ -158,4 +164,6 @@ class PassboltClient:
     def list_resources(self) -> list[dict[str, Any]]:
         """List all resources sorted by name."""
         resources = self.get_resources()
-        return sorted(resources, key=lambda resource: (resource.get("name") or "").lower())
+        return sorted(
+            resources, key=lambda resource: str(resource.get("name") or "").lower()
+        )

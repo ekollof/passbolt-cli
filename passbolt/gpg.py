@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+import atexit
+import os
+import shutil
+import subprocess
+import tempfile
+
 import gnupg
 
 from passbolt.gpg_util import (
@@ -13,7 +19,12 @@ from passbolt.gpg_util import (
 
 
 class GPGHelper:
-    """Thin wrapper around python-gnupg for Passbolt operations."""
+    """Thin wrapper around python-gnupg for Passbolt operations.
+
+    Keys are imported into an ephemeral GPG home that is deleted (agent
+    killed first) when the process exits, so the user's private key is
+    never copied into their default ~/.gnupg keyring.
+    """
 
     def __init__(
         self,
@@ -21,7 +32,10 @@ class GPGHelper:
         passphrase: str = "",
         user_fingerprint: str | None = None,
     ) -> None:
-        self.gpg = gnupg.GPG()
+        self._tempdir = tempfile.TemporaryDirectory(prefix="pgp-")
+        self._closed = False
+        atexit.register(self.close)
+        self.gpg = gnupg.GPG(gnupghome=self._tempdir.name)
         self.passphrase = passphrase
         import_result = self.gpg.import_keys(private_key)
         if not import_result.fingerprints:
@@ -38,6 +52,28 @@ class GPGHelper:
             self.fingerprint = clean
         else:
             self.fingerprint = normalize_fingerprint(import_result.fingerprints[0])
+
+    def close(self) -> None:
+        """Kill this helper's gpg-agent and remove its temporary GPG home."""
+        if self._closed:
+            return
+        self._closed = True
+        if shutil.which("gpgconf"):
+            try:
+                subprocess.run(
+                    ["gpgconf", "--kill", "agent"],
+                    env={**os.environ, "GNUPGHOME": self._tempdir.name},
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5,
+                    check=False,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        try:
+            self._tempdir.cleanup()
+        except Exception:
+            pass
 
     def import_key(self, key_data: str) -> str:
         """Import an armored key and return its fingerprint."""

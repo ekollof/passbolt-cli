@@ -400,7 +400,7 @@ For JWT authentication, set `user_id` in config to your Passbolt user UUID. For 
 
 ## Security Notes
 
-- Your private key never leaves your machine
+- Your private key never leaves your machine; it is imported into a temporary GPG home that is deleted on exit (never added to your `~/.gnupg` keyring)
 - Passwords and v5 metadata are decrypted locally using GPG
 - API communication uses HTTPS; authenticated requests include CSRF tokens
 - Clipboard contents are auto-cleared after a configurable timeout
@@ -489,6 +489,8 @@ passbolt-cli/
 │   └── tui.py            # Terminal user interface
 ├── completions/
 │   └── passbolt.bash     # Bash shell completion
+├── .github/
+│   └── workflows/        # Unit tests + PyPI Trusted Publishing
 ├── docs/
 │   └── tui.png           # README screenshot (fictional demo data)
 ├── scripts/
@@ -514,6 +516,17 @@ It uses [rsvg-convert](https://wiki.gnome.org/Apps/Librsvg), Inkscape, or ImageM
 ```bash
 python -m unittest discover -s tests -v
 ```
+
+### Releasing
+
+Releases are published to PyPI via [Trusted Publishing](https://docs.pypi.org/trusted-publishers/) (OIDC — no stored API token):
+
+1. Bump `version` in `pyproject.toml` and `__version__` in `passbolt/__init__.py` to match.
+2. Tag and push: `git tag -a vX.Y.Z -m "vX.Y.Z" && git push origin vX.Y.Z`
+3. Create the GitHub Release: `gh release create vX.Y.Z --title "passbolt-cli vX.Y.Z" --generate-notes`
+4. The `Publish to PyPI` workflow builds and uploads; the PyPI project must have a trusted (or pending, for a new project) publisher for `ekollof/passbolt-cli`, workflow `publish.yml`, environment `pypi`.
+
+Note: PyPI forbids re-uploading files for an existing version, so fixes to a released version require a version bump.
 
 ## Contributing
 

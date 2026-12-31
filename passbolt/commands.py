@@ -7,6 +7,9 @@ import subprocess
 import sys
 from typing import Any
 
+import requests
+
+from passbolt.api_response import APIError
 from passbolt.clipboard import (
     copy_to_clipboard,
     get_clipboard_cmd,
@@ -34,11 +37,11 @@ class AmbiguousResourceError(Exception):
 def _resource_summary(resource: dict[str, Any]) -> dict[str, Any]:
     """Return a JSON-serializable resource summary."""
     return {
-        "id": resource.get("id", ""),
-        "name": resource.get("name", "Unknown"),
-        "username": resource.get("username", ""),
-        "uri": resource.get("uri", ""),
-        "description": resource.get("description", ""),
+        "id": resource.get("id") or "",
+        "name": resource.get("name") or "Unknown",
+        "username": resource.get("username") or "",
+        "uri": resource.get("uri") or "",
+        "description": resource.get("description") or "",
         "has_totp": has_totp(resource),
     }
 
@@ -50,7 +53,7 @@ def pick_resource(matches: list[dict[str, Any]]) -> dict[str, Any]:
 
     print("Multiple resources match:", file=sys.stderr)
     for index, resource in enumerate(matches, start=1):
-        name = resource.get("name", "Unknown")
+        name = resource.get("name") or "Unknown"
         username = resource.get("username", "")
         suffix = f" ({username})" if username else ""
         print(f"  {index}. {name}{suffix}", file=sys.stderr)
@@ -76,7 +79,9 @@ def resolve_resource(
     if len(identifier) == 36 and identifier.count("-") == 4:
         try:
             return client.get_resource_by_id(identifier)
-        except Exception:
+        except (APIError, requests.exceptions.HTTPError, ValueError):
+            # Not found (or malformed payload): fall through to name lookup.
+            # Anything else (e.g. authentication failure) propagates.
             pass
 
     matches = client.find_resources_by_name(identifier)
@@ -153,7 +158,7 @@ def copy_password(
                 password,
                 clipboard_cmd,
                 config,
-                resource["name"],
+                resource.get("name") or "Unknown",
                 quiet=quiet,
             )
         except Exception as e:
@@ -161,7 +166,7 @@ def copy_password(
             sys.exit(1)
 
         if not quiet:
-            print(f"Password for '{resource['name']}' copied to clipboard")
+            print(f"Password for '{resource.get("name") or "Unknown"}' copied to clipboard")
 
     except Exception as e:
         print(f"Error retrieving password: {e}", file=sys.stderr)
@@ -190,7 +195,7 @@ def list_passwords(
             print(f"Found {len(results)} password(s):\n")
 
         for resource in results:
-            name = resource.get("name", "Unknown")
+            name = resource.get("name") or "Unknown"
             totp_marker = " [TOTP]" if has_totp(resource) else ""
             if quiet:
                 print(name)
@@ -236,7 +241,7 @@ def search_passwords(
             print(f"Found {len(results)} password(s):\n")
 
         for resource in results:
-            name = resource.get("name", "Unknown")
+            name = resource.get("name") or "Unknown"
             resource_id = resource.get("id", "")
             username = resource.get("username", "")
             uri = resource.get("uri", "")
@@ -248,7 +253,8 @@ def search_passwords(
                 continue
 
             print(f"  • {name}{totp_marker}")
-            print(f"    ID: {resource_id}")
+            if resource_id:
+                print(f"    ID: {resource_id}")
             if username:
                 print(f"    Username: {username}")
             if uri:
@@ -402,7 +408,7 @@ def copy_totp(
                 totp_code,
                 clipboard_cmd,
                 config,
-                f"TOTP for '{resource['name']}'",
+                f"TOTP for '{resource.get("name") or "Unknown"}'",
                 quiet=quiet,
             )
         except Exception as e:
@@ -411,7 +417,7 @@ def copy_totp(
             return
 
         if not quiet:
-            print(f"TOTP code for '{resource['name']}' copied to clipboard")
+            print(f"TOTP code for '{resource.get("name") or "Unknown"}' copied to clipboard")
 
     except Exception as e:
         print(f"Error generating TOTP: {e}", file=sys.stderr)

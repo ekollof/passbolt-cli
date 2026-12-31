@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from rich.markup import escape as rich_escape
 from textual import on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -123,7 +124,7 @@ class ResourceDetail(Static):
     @staticmethod
     def _escape(text: str) -> str:
         """Escape rich markup in text"""
-        return text.replace("[", "\\[").replace("]", "\\]")
+        return rich_escape(str(text))
 
 
 class PassboltTUI(App[None]):
@@ -217,6 +218,8 @@ class PassboltTUI(App[None]):
         self._all_resources: list[dict[str, Any]] = []
         self._secret_cache: dict[str, str] = {}
         self._totp_cache: dict[str, dict[str, Any]] = {}
+        self._totp_fetching: set[str] = set()
+        self._totp_fetch_failed_at: dict[str, float] = {}
         self._clipboard_clear_generation: int = 0
         self._last_clipboard_text: str = ""
         self._clipboard_clear_deadline: float | None = None
@@ -364,7 +367,9 @@ class PassboltTUI(App[None]):
         total = len(self._all_resources)
         shown = len(self.resources)
         if query:
-            status.update(f"Showing {shown} of {total} — filter: {query}")
+            status.update(
+                f"Showing {shown} of {total} — filter: {rich_escape(str(query))}"
+            )
         else:
             noun = "resource" if total == 1 else "resources"
             status.update(f"{total} {noun}")
@@ -372,7 +377,7 @@ class PassboltTUI(App[None]):
     def show_error(self, message: str) -> None:
         """Show an error message"""
         loading = self.query_one("#loading-label", Label)
-        loading.update(f"[red]{message}[/red]")
+        loading.update(f"[red]{rich_escape(message)}[/red]")
         loading.styles.display = "block"
         self.query_one("#detail", ResourceDetail).styles.display = "none"
         self.query_one("#status-bar", Label).update("[red]Failed to load resources[/red]")
@@ -411,8 +416,17 @@ class PassboltTUI(App[None]):
         if not resource_id:
             return
 
-        totp_params = self._get_totp_params(resource_id)
+        totp_params = self._totp_cache.get(resource_id)
         if totp_params is None:
+            # Fetching involves a network round-trip + GPG decrypt; never do
+            # that on the UI thread (this runs from watchers/timers).
+            failed_at = self._totp_fetch_failed_at.get(str(resource_id), 0.0)
+            if (
+                resource_id not in self._totp_fetching
+                and time.monotonic() - failed_at > 30
+            ):
+                self._totp_fetching.add(str(resource_id))
+                self._fetch_totp_params(str(resource_id))
             return
 
         code = generate_totp(
@@ -429,6 +443,26 @@ class PassboltTUI(App[None]):
         if self.selected_resource is resource:
             detail.totp_display = display
             detail.totp_progress = progress
+
+    @work(thread=True)
+    def _fetch_totp_params(self, resource_id: str) -> None:
+        """Fetch TOTP parameters in a background thread for the live display."""
+        try:
+            params = self._get_totp_params(resource_id)
+        except Exception:
+            params = None
+        self.call_from_thread(self._on_totp_params_fetched, resource_id, params)
+
+    def _on_totp_params_fetched(
+        self, resource_id: str, params: dict[str, Any] | None
+    ) -> None:
+        self._totp_fetching.discard(resource_id)
+        if params is None:
+            self._totp_fetch_failed_at[resource_id] = time.monotonic()
+            return
+        self._totp_fetch_failed_at.pop(resource_id, None)
+        if self.selected_resource and self.selected_resource.get("id") == resource_id:
+            self._refresh_totp_display()
 
     @on(Input.Changed, "#search")
     def on_search_changed(self, event: Input.Changed) -> None:
@@ -466,7 +500,7 @@ class PassboltTUI(App[None]):
         """Reload resources from the server"""
         self._clear_sensitive_caches()
         self.load_all_resources()
-        self.notify("Refreshing resources...", severity="information")
+        self._notify("Refreshing resources...", severity="information")
 
     @on(Input.Submitted, "#search")
     def on_search_submitted(self, event: Input.Submitted) -> None:
@@ -490,7 +524,7 @@ class PassboltTUI(App[None]):
 
         resource = self.selected_resource
         if not resource:
-            self.notify("No resource selected", severity="warning")
+            self._notify("No resource selected", severity="warning")
             return
 
         resource_id = resource.get("id")
@@ -514,10 +548,10 @@ class PassboltTUI(App[None]):
                     f"Password for '{resource_name}'",
                 )
             else:
-                self.call_from_thread(self.notify, result, severity="error")
+                self.call_from_thread(self._notify, result, severity="error")
         except Exception as e:
             self.call_from_thread(
-                self.notify, f"Failed to copy password: {e}", severity="error"
+                self._notify, f"Failed to copy password: {e}", severity="error"
             )
 
     @work(thread=True)
@@ -534,10 +568,10 @@ class PassboltTUI(App[None]):
                     description,
                 )
             else:
-                self.call_from_thread(self.notify, result, severity="error")
+                self.call_from_thread(self._notify, result, severity="error")
         except Exception as e:
             self.call_from_thread(
-                self.notify, f"Failed to copy {description}: {e}", severity="error"
+                self._notify, f"Failed to copy {description}: {e}", severity="error"
             )
 
     def _get_password(self, resource_id: str) -> str:
@@ -581,6 +615,7 @@ class PassboltTUI(App[None]):
 
     def _clear_totp_cache(self) -> None:
         """Overwrite and clear cached TOTP secrets from memory."""
+        self._totp_fetch_failed_at.clear()
         for resource_id in list(self._totp_cache.keys()):
             params = self._totp_cache[resource_id]
             secret_key = params.get("secret_key")
@@ -621,7 +656,7 @@ class PassboltTUI(App[None]):
         desktop_message: str,
     ) -> None:
         """Handle successful clipboard copy on main thread"""
-        self.notify(textual_message, severity="information")
+        self._notify(textual_message, severity="information")
         self._send_desktop_notification("Passbolt", desktop_message)
         self._last_clipboard_text = copied_text
 
@@ -679,7 +714,7 @@ class PassboltTUI(App[None]):
             self._clipboard_clear_deadline = None
             self.call_from_thread(self._update_clipboard_footer)
             self.call_from_thread(
-                self.notify,
+                self._notify,
                 f"Clipboard cleared ({description})",
                 severity="information",
             )
@@ -688,6 +723,10 @@ class PassboltTUI(App[None]):
             )
         except Exception:
             pass
+
+    def _notify(self, message: str, **kwargs: Any) -> None:
+        """Notify with markup-escaped text (names/errors may contain '[')."""
+        self.notify(rich_escape(str(message)), **kwargs)
 
     @staticmethod
     def _send_desktop_notification(title: str, message: str) -> None:
@@ -707,12 +746,12 @@ class PassboltTUI(App[None]):
         """Copy selected resource's username to clipboard"""
         resource = self.selected_resource
         if not resource:
-            self.notify("No resource selected", severity="warning")
+            self._notify("No resource selected", severity="warning")
             return
 
         username = resource.get("username")
         if not username:
-            self.notify("No username for this resource", severity="warning")
+            self._notify("No username for this resource", severity="warning")
             return
 
         self._copy_text_to_clipboard(
@@ -723,37 +762,41 @@ class PassboltTUI(App[None]):
         """Copy selected resource's URI to clipboard"""
         resource = self.selected_resource
         if not resource:
-            self.notify("No resource selected", severity="warning")
+            self._notify("No resource selected", severity="warning")
             return
 
         uri = resource.get("uri")
         if not uri:
-            self.notify("No URI for this resource", severity="warning")
+            self._notify("No URI for this resource", severity="warning")
             return
 
         self._copy_text_to_clipboard(uri, f"URI for '{resource.get('name', '')}'")
 
-    @work(thread=True)
     def action_copy_totp(self) -> None:
         """Generate and copy TOTP code for selected resource"""
         resource = self.selected_resource
         if not resource:
-            self.notify("No resource selected", severity="warning")
+            self._notify("No resource selected", severity="warning")
             return
 
         if not has_totp(resource):
-            self.notify("No TOTP for this resource", severity="warning")
+            self._notify("No TOTP for this resource", severity="warning")
             return
 
         resource_id = resource.get("id")
         if not resource_id:
             return
 
+        self._copy_totp(resource_id, resource.get("name", "Unknown"))
+
+    @work(thread=True)
+    def _copy_totp(self, resource_id: str, resource_name: str) -> None:
+        """Generate and copy the TOTP code in a background thread."""
         try:
             totp_params = self._get_totp_params(resource_id)
             if totp_params is None:
                 self.call_from_thread(
-                    self.notify, "Could not extract TOTP data", severity="error"
+                    self._notify, "Could not extract TOTP data", severity="error"
                 )
                 return
             totp_code = generate_totp(
@@ -768,21 +811,21 @@ class PassboltTUI(App[None]):
                     self._on_clipboard_copy_success,
                     result,
                     totp_code,
-                    f"TOTP for '{resource.get('name', '')}' copied to clipboard",
-                    f"TOTP for '{resource.get('name', '')}'",
+                    f"TOTP for '{resource_name}' copied to clipboard",
+                    f"TOTP for '{resource_name}'",
                 )
             else:
-                self.call_from_thread(self.notify, result, severity="error")
+                self.call_from_thread(self._notify, result, severity="error")
         except Exception as e:
             self.call_from_thread(
-                self.notify, f"Failed to generate TOTP: {e}", severity="error"
+                self._notify, f"Failed to generate TOTP: {e}", severity="error"
             )
 
     def action_show_secret(self) -> None:
         """Show secret password in a dialog"""
         resource = self.selected_resource
         if not resource:
-            self.notify("No resource selected", severity="warning")
+            self._notify("No resource selected", severity="warning")
             return
 
         resource_id = resource.get("id")
@@ -817,7 +860,7 @@ class PassboltTUI(App[None]):
             )
         except Exception as e:
             self.call_from_thread(
-                self.notify, f"Failed to retrieve password: {e}", severity="error"
+                self._notify, f"Failed to retrieve password: {e}", severity="error"
             )
 
     def _push_secret_screen(
@@ -868,10 +911,11 @@ class PassboltTUI(App[None]):
                 )
 
             def _render_content(self) -> str:
+                escape = ResourceDetail._escape
                 lines: list[str] = []
-                lines.append(f"[b]{self.resource.get('name', 'Unknown')}[/b]\n")
+                lines.append(f"[b]{escape(self.resource.get('name', 'Unknown'))}[/b]\n")
                 lines.append("[b]Password[/b]")
-                lines.append(f"[reverse]{self.password}[/reverse]\n")
+                lines.append(f"[reverse]{escape(self.password)}[/reverse]\n")
 
                 if self.totp_code or self.totp_params:
                     lines.append("[b]TOTP[/b]")
@@ -890,15 +934,15 @@ class PassboltTUI(App[None]):
 
                 username = self.resource.get("username")
                 if username:
-                    lines.append(f"[dim]Username:[/dim] {username}")
+                    lines.append(f"[dim]Username:[/dim] {escape(username)}")
 
                 uri = self.resource.get("uri")
                 if uri:
-                    lines.append(f"[dim]URI:[/dim]      {uri}")
+                    lines.append(f"[dim]URI:[/dim]      {escape(uri)}")
 
                 description = self.resource.get("description")
                 if description:
-                    lines.append(f"[dim]Description:[/dim] {description}")
+                    lines.append(f"[dim]Description:[/dim] {escape(description)}")
 
                 return "\n".join(lines)
 

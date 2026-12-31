@@ -58,8 +58,8 @@ class PassboltAuth:
         self._finalize_session(auth_state)
         return auth_state
 
-    def _prime_csrf(self, session: requests.Session) -> None:
-        """Fetch the server key and initial CSRF cookie."""
+    def _fetch_server_key(self, session: requests.Session) -> str:
+        """Fetch the server's public key from /auth/verify.json."""
         server_url = self.config.server_url
         assert server_url is not None
         response = session.get(
@@ -68,17 +68,21 @@ class PassboltAuth:
             timeout=30,
         )
         response.raise_for_status()
+        body = ensure_success(response.json())
+        if not isinstance(body, dict) or not isinstance(body.get("keydata"), str) or not body["keydata"]:
+            raise ValueError("Server response did not include a server key (keydata)")
+        return body["keydata"]
+
+    def _prime_csrf(self, session: requests.Session) -> None:
+        """Fetch the server key and initial CSRF cookie."""
+        self._fetch_server_key(session)
 
     def _verify_server(self, session: requests.Session) -> None:
         """Optional GPGAuth stage 0 server verification."""
         server_url = self.config.server_url
         assert server_url is not None
         verify_url = urljoin(server_url, "/auth/verify.json")
-        response = session.get(verify_url, headers={"Accept": "application/json"}, timeout=30)
-        response.raise_for_status()
-        payload = response.json()
-        body = payload.get("body", payload)
-        server_key = body["keydata"]
+        server_key = self._fetch_server_key(session)
 
         token = make_gpgauth_token()
         encrypted_token = self.gpg.encrypt(token, self.gpg.fingerprint_from_armored(server_key))
@@ -194,15 +198,7 @@ class PassboltAuth:
         if not user_id:
             raise ValueError("user_id is required for JWT authentication")
 
-        verify_response = auth_state.session.get(
-            urljoin(server_url, "/auth/verify.json"),
-            headers={"Accept": "application/json"},
-            timeout=30,
-        )
-        verify_response.raise_for_status()
-        verify_payload = verify_response.json()
-        server_body = verify_payload.get("body", verify_payload)
-        server_key = server_body["keydata"]
+        server_key = self._fetch_server_key(auth_state.session)
         server_fingerprint = self.gpg.fingerprint_from_armored(server_key)
 
         csrf_token = auth_state.session.cookies.get("csrfToken")
@@ -238,7 +234,14 @@ class PassboltAuth:
         encrypted_response = login_body["challenge"]
         decrypted_response = json.loads(self.gpg.decrypt(encrypted_response))
 
-        auth_state.jwt_access_token = decrypted_response["access_token"]
+        access_token = (
+            decrypted_response.get("access_token")
+            if isinstance(decrypted_response, dict)
+            else None
+        )
+        if not isinstance(access_token, str) or not access_token:
+            raise ValueError("JWT login response did not include an access token")
+        auth_state.jwt_access_token = access_token
         auth_state.jwt_refresh_token = decrypted_response.get("refresh_token")
         auth_state.user_id = user_id
         auth_state.auth_method = "jwt"

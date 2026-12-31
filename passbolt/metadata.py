@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from typing import Any, TYPE_CHECKING
 
 from passbolt.http import PassboltHTTPClient
@@ -47,11 +48,12 @@ class MetadataService:
         """Detect whether v5 metadata is enabled on the server."""
         try:
             settings = self.http.request("GET", "/settings.json")
-            plugins = {}
-            if isinstance(settings, dict):
-                plugins = settings.get("passbolt", {}).get("plugins", {})
-            metadata_plugin = plugins.get("metadata", {})
-            self._v5_enabled = bool(metadata_plugin.get("enabled"))
+            passbolt_cfg = settings.get("passbolt") if isinstance(settings, dict) else {}
+            plugins = passbolt_cfg.get("plugins") if isinstance(passbolt_cfg, dict) else {}
+            metadata_plugin = plugins.get("metadata") if isinstance(plugins, dict) else {}
+            self._v5_enabled = bool(
+                isinstance(metadata_plugin, dict) and metadata_plugin.get("enabled")
+            )
         except Exception:
             self._v5_enabled = False
 
@@ -60,8 +62,23 @@ class MetadataService:
         return self._v5_enabled
 
     def normalize_resources(self, resources: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Populate cleartext metadata fields for v5 resources."""
-        return [self.normalize_resource(resource) for resource in resources]
+        """Populate cleartext metadata fields for v5 resources.
+
+        A resource whose metadata cannot be decrypted is kept as-is (with a
+        warning) so one bad entry does not break the whole listing.
+        """
+        normalized: list[dict[str, Any]] = []
+        for resource in resources:
+            try:
+                normalized.append(self.normalize_resource(resource))
+            except Exception as exc:
+                print(
+                    "Warning: could not decrypt metadata for resource "
+                    f"{resource.get('id', '<unknown>')}: {exc}",
+                    file=sys.stderr,
+                )
+                normalized.append(resource)
+        return normalized
 
     def normalize_resource(self, resource: dict[str, Any]) -> dict[str, Any]:
         """Populate name/username/uri/description for encrypted-metadata resources."""
@@ -157,6 +174,8 @@ class MetadataService:
 
         count = 0
         for entry in session_keys:
+            if not isinstance(entry, dict):
+                continue
             data = entry.get("data")
             if not data:
                 continue

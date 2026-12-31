@@ -7,6 +7,7 @@ import os
 import subprocess
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 
 def _parse_bool(value: str | bool) -> bool:
@@ -27,16 +28,29 @@ class PassboltConfig:
     """Passbolt configuration wrapper"""
 
     def __init__(self, config_dict: dict[str, Any]) -> None:
-        self.server_url: str | None = config_dict.get("server_url")
-        self.username: str | None = config_dict.get("username")
-        private_key_path_str: str | None = config_dict.get("private_key_path")
-        self.user_fingerprint: str | None = config_dict.get("user_fingerprint")
-        self.user_id: str | None = config_dict.get("user_id")
-        self.auth_method: str = config_dict.get("auth_method", "auto").lower()
+        def _clean(key: str) -> str | None:
+            value = config_dict.get(key)
+            return str(value).strip() or None if value is not None else None
+
+        self.server_url: str | None = _clean("server_url")
+        self.username: str | None = _clean("username")
+        private_key_path_str: str | None = _clean("private_key_path")
+        self.user_fingerprint: str | None = _clean("user_fingerprint")
+        self.user_id: str | None = _clean("user_id")
+        self.auth_method: str = str(config_dict.get("auth_method") or "auto").lower().strip()
         self.verify_server: bool = _parse_bool(config_dict.get("verify_server", "false"))
-        self.mfa_totp_secret: str | None = config_dict.get("mfa_totp_secret") or None
-        self._passphrase_config: str = config_dict.get("passphrase", "")
-        self.clipboard_timeout: int = int(config_dict.get("clipboard_timeout", "45"))
+        self.mfa_totp_secret: str | None = _clean("mfa_totp_secret")
+        self._passphrase_config: str = str(config_dict.get("passphrase", "") or "")
+        raw_timeout = config_dict.get("clipboard_timeout", "45")
+        try:
+            clipboard_timeout = int(raw_timeout)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"clipboard_timeout must be an integer, got {raw_timeout!r}"
+            ) from exc
+        if clipboard_timeout < 0:
+            raise ValueError("clipboard_timeout must not be negative")
+        self.clipboard_timeout = clipboard_timeout
 
         if self.auth_method not in {"auto", "gpg", "jwt"}:
             raise ValueError("auth_method must be one of: auto, gpg, jwt")
@@ -46,6 +60,11 @@ class PassboltConfig:
         # Validate required fields
         if not self.server_url:
             raise ValueError("server_url is required in configuration")
+        parsed_url = urlparse(self.server_url)
+        if parsed_url.scheme not in {"http", "https"} or not parsed_url.netloc:
+            raise ValueError(
+                f"server_url must be an http(s) URL, got {self.server_url!r}"
+            )
         if not self.username:
             raise ValueError("username is required in configuration")
         if not private_key_path_str:
@@ -69,10 +88,12 @@ class PassboltConfig:
                 )
                 if result.returncode != 0:
                     raise ValueError(f"Passphrase command failed: {result.stderr}")
-                # Return stdout, stripping trailing newline
-                return result.stdout.rstrip("\n")
+                # Return stdout, stripping trailing newlines
+                return result.stdout.rstrip("\r\n")
             except subprocess.TimeoutExpired:
                 raise ValueError("Passphrase command timed out")
+            except ValueError:
+                raise
             except Exception as e:
                 raise ValueError(f"Failed to execute passphrase command: {e}")
         return self._passphrase_config
@@ -91,7 +112,7 @@ def load_config(config_path: Path | None = None) -> PassboltConfig:
     if not path.exists():
         raise FileNotFoundError(f"Configuration file not found: {path}")
 
-    parser = configparser.ConfigParser()
+    parser = configparser.ConfigParser(interpolation=None)
     parser.read(path)
 
     if "passbolt" not in parser:

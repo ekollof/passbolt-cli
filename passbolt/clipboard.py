@@ -56,8 +56,15 @@ def copy_to_clipboard(text: str, clipboard_cmd: list[str]) -> None:
         stderr=subprocess.DEVNULL,
     )
     if proc.stdin is not None:
-        proc.stdin.write(text.encode("utf-8"))
-        proc.stdin.close()
+        try:
+            proc.stdin.write(text.encode("utf-8"))
+            proc.stdin.close()
+        except OSError as exc:
+            try:
+                proc.wait(timeout=0.5)
+            except subprocess.TimeoutExpired:
+                pass
+            raise RuntimeError(f"Clipboard error: {exc}") from exc
     try:
         proc.wait(timeout=0.5)
         if proc.returncode != 0:
@@ -101,8 +108,11 @@ def clear_clipboard(clipboard_cmd: list[str]) -> None:
             stderr=subprocess.DEVNULL,
         )
         if proc.stdin is not None:
-            proc.stdin.write(b"")
-            proc.stdin.close()
+            try:
+                proc.stdin.write(b"")
+                proc.stdin.close()
+            except OSError:
+                pass  # best-effort clear; tool already exited
 
     try:
         proc.wait(timeout=0.5)

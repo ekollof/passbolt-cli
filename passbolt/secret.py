@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import hashlib
 import hmac
 import json
@@ -19,6 +20,22 @@ TOTP_RESOURCE_TYPE_IDS = frozenset(
         "7438294d-f71c-5164-b95-d9e60e295564",  # v5 default+TOTP
     }
 )
+
+_TOTP_ALGORITHMS = {
+    "SHA1": hashlib.sha1,
+    "SHA256": hashlib.sha256,
+    "SHA512": hashlib.sha512,
+}
+
+
+def _normalize_base32(secret_key: str) -> str:
+    """Normalize a base32 TOTP secret (grouping, padding, case)."""
+    if not isinstance(secret_key, str):
+        raise ValueError("TOTP secret_key must be a string")
+    compact = "".join(secret_key.split()).replace("-", "").upper()
+    if not compact:
+        raise ValueError("TOTP secret_key is empty")
+    return compact + "=" * (-len(compact) % 8)
 
 
 def parse_secret(secret: str) -> dict[str, Any]:
@@ -44,7 +61,10 @@ def get_password_field(secret: str) -> str:
 
     Returns the raw secret if no 'password' key is found.
     """
-    return parse_secret(secret).get("password", secret)
+    value = parse_secret(secret).get("password", secret)
+    if isinstance(value, str):
+        return value
+    return "" if value is None else str(value)
 
 
 def has_totp(resource: dict[str, Any]) -> bool:
@@ -56,17 +76,30 @@ def extract_totp(secret: str) -> dict[str, Any] | None:
     """Extract TOTP parameters from a decrypted secret string.
 
     Returns a dict with keys: secret_key, algorithm, digits, period.
-    Returns None if no TOTP data is found.
+    Returns None if no (well-formed) TOTP data is found.
     """
     data = parse_secret(secret)
     totp = data.get("totp")
-    if not isinstance(totp, dict) or "secret_key" not in totp:
+    if not isinstance(totp, dict):
+        return None
+    secret_key = totp.get("secret_key")
+    if not isinstance(secret_key, str) or not secret_key.strip():
+        return None
+    try:
+        digits = int(totp.get("digits", 6))
+        period = int(totp.get("period", 30))
+    except (TypeError, ValueError):
+        return None
+    if digits <= 0 or period <= 0:
+        return None
+    algorithm = totp.get("algorithm", "SHA1")
+    if not isinstance(algorithm, str) or algorithm.upper() not in _TOTP_ALGORITHMS:
         return None
     return {
-        "secret_key": totp["secret_key"],
-        "algorithm": totp.get("algorithm", "SHA1"),
-        "digits": totp.get("digits", 6),
-        "period": totp.get("period", 30),
+        "secret_key": secret_key,
+        "algorithm": algorithm.upper(),
+        "digits": digits,
+        "period": period,
     }
 
 
@@ -91,19 +124,24 @@ def generate_totp(
     """
     if timestamp is None:
         timestamp = time.time()
+    if period <= 0:
+        raise ValueError("TOTP period must be positive")
+    if digits <= 0:
+        raise ValueError("TOTP digits must be positive")
 
     # Decode the base32 secret key
-    key = base64.b32decode(secret_key, casefold=True)
+    try:
+        key = base64.b32decode(_normalize_base32(secret_key))
+    except binascii.Error as exc:
+        raise ValueError(f"Invalid TOTP secret_key: {exc}") from exc
 
     # Calculate time counter
     counter = int(timestamp) // period
 
     # Select hash algorithm
-    hash_algo = {
-        "SHA1": hashlib.sha1,
-        "SHA256": hashlib.sha256,
-        "SHA512": hashlib.sha512,
-    }.get(algorithm.upper(), hashlib.sha1)
+    hash_algo = _TOTP_ALGORITHMS.get(str(algorithm).upper())
+    if hash_algo is None:
+        raise ValueError(f"Unsupported TOTP algorithm: {algorithm!r}")
 
     # HOTP algorithm: HMAC-SHA(counter) → dynamic truncation
     counter_bytes = struct.pack(">Q", counter)
