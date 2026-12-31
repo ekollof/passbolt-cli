@@ -2,7 +2,7 @@
 
 A command-line interface for [Passbolt](https://www.passbolt.com/) password manager, designed to work similarly to [password-store](https://www.passwordstore.org/) (`pass`).
 
-![Passbolt TUI with search, resource list, details, and a live TOTP code](docs/tui.png)
+![Passbolt TUI with search, resource list, details, and a live TOTP code](https://raw.githubusercontent.com/ekollof/passbolt-cli/master/docs/tui.png)
 
 *The interactive TUI — shown with fictional demo data.*
 
